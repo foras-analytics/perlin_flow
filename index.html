@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Perlin Flow</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 14px system-ui, sans-serif;
+      color: #e2ece9;
+      accent-color: #9ed5c2;
+    }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(ellipse at 38% 30%, #162a30, #0b151d 75%);
+    }
+    canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+    details { position: fixed; top: 18px; right: 18px; }
+    summary, .controls {
+      border: 1px solid #3c5359;
+      background: #101e26;
+      box-shadow: 0 8px 26px #05090d66;
+    }
+    summary {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: max-content;
+      margin-left: auto;
+      padding: 8px 12px;
+      cursor: pointer;
+      list-style: none;
+      border-radius: 20px;
+    }
+    summary::-webkit-details-marker { display: none; }
+    summary::after {
+      content: "";
+      width: 5px;
+      height: 5px;
+      border: solid #9ed5c2;
+      border-width: 0 1px 1px 0;
+      transform: translateY(-2px) rotate(45deg);
+    }
+    details[open] summary::after { transform: translateY(2px) rotate(225deg); }
+    summary:hover { background: #192c34; }
+    :focus-visible { outline: 2px solid #9ed5c2; outline-offset: 3px; }
+    .controls {
+      width: min(212px, calc(100vw - 72px));
+      margin-top: 8px;
+      padding: 15px;
+      border-radius: 12px;
+      display: grid;
+      gap: 13px;
+    }
+    .slider { display: grid; grid-template-columns: 1fr auto; gap: 5px; }
+    output { color: #a3c4bc; font-variant-numeric: tabular-nums; }
+    input[type="range"] { grid-column: 1 / -1; width: 100%; margin: 0; }
+    .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+    .check input { margin: 0; }
+  </style>
+</head>
+<body>
+  <canvas id="trails" role="img" aria-label="Grains drifting along a changing flow field"></canvas>
+  <canvas id="surface" aria-hidden="true"></canvas>
+  <details>
+    <summary>Settings</summary>
+    <div class="controls">
+      <div class="slider">
+        <label for="speed">Evolution speed</label>
+        <output for="speed" id="speed-value">100%</output>
+        <input id="speed" type="range" min="0" max="300" step="5" value="100">
+      </div>
+      <div class="slider">
+        <label for="spacing">Grid spacing</label>
+        <output for="spacing" id="spacing-value">34 px</output>
+        <input id="spacing" type="range" min="12" max="90" value="34">
+      </div>
+      <div class="slider">
+        <label for="marble-count">Marble count</label>
+        <output for="marble-count" id="marble-count-value"></output>
+        <input id="marble-count" type="range" min="0" max="100000">
+      </div>
+      <label class="check"><input id="show-grid" type="checkbox"> Show flow grid</label>
+    </div>
+  </details>
+  <script>
+    const fade = t => t * t * t * (t * (t * 6 - 15) + 10);
+    const mix = (a, b, t) => a + (b - a) * t;
+
+    function perlin() {
+      const permutation = Uint8Array.from({ length: 512 }, (_, i) => i & 255);
+      for (let i = 255; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [permutation[i], permutation[j]] = [permutation[j], permutation[i]];
+      }
+      permutation.copyWithin(256, 0, 256);
+
+      function gradient(hash, x, y, z) {
+        const h = hash & 15;
+        const u = h < 8 ? x : y;
+        const v = h < 4 ? y : h === 12 || h === 14 ? x : z;
+        return (h & 1 ? -u : u) + (h & 2 ? -v : v);
+      }
+
+      return (x, y, z) => {
+        const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+        x -= ix;
+        y -= iy;
+        z -= iz;
+        const u = fade(x), v = fade(y), w = fade(z);
+        const a = permutation[ix & 255] + (iy & 255);
+        const b = permutation[(ix & 255) + 1] + (iy & 255);
+        const aa = permutation[a] + (iz & 255), ab = permutation[a + 1] + (iz & 255);
+        const ba = permutation[b] + (iz & 255), bb = permutation[b + 1] + (iz & 255);
+        return mix(
+          mix(mix(gradient(permutation[aa], x, y, z), gradient(permutation[ba], x - 1, y, z), u),
+              mix(gradient(permutation[ab], x, y - 1, z), gradient(permutation[bb], x - 1, y - 1, z), u), v),
+          mix(mix(gradient(permutation[aa + 1], x, y, z - 1), gradient(permutation[ba + 1], x - 1, y, z - 1), u),
+              mix(gradient(permutation[ab + 1], x, y - 1, z - 1), gradient(permutation[bb + 1], x - 1, y - 1, z - 1), u), v), w);
+      };
+    }
+
+    const directionNoise = perlin(), forceNoise = perlin();
+    const trails = document.querySelector('#trails').getContext('2d');
+    const surface = document.querySelector('#surface').getContext('2d');
+    const speed = document.querySelector('#speed');
+    const spacing = document.querySelector('#spacing');
+    const marbleCount = document.querySelector('#marble-count');
+    const marbleCountValue = document.querySelector('#marble-count-value');
+    const showGrid = document.querySelector('#show-grid');
+    const colors = ['#63a9aa', '#a4d5c6', '#bc996e', '#f4d0a3'];
+    const pixelColors = colors.map(color => {
+      const rgb = Number.parseInt(color.slice(1), 16);
+      const rgba = Uint8Array.of(rgb >>> 16, (rgb >>> 8) & 255, rgb & 255, 255);
+      return new Uint32Array(rgba.buffer)[0];
+    });
+    const grains = colors.map(() => []);
+    const detailedMarbleLimit = 5600;
+    let width, height, columns, rows, angles, force, cell;
+    let time = Math.random() * 200, fieldTime;
+    let trailAge = 0;
+    let marbleTotal = 0;
+    let countChanged = false;
+    let dotLayer, dotImage, dotPixels;
+
+    function makeGrid() {
+      cell = Number(spacing.value);
+      columns = Math.ceil(width / cell) + 1;
+      rows = Math.ceil(height / cell) + 1;
+      angles = new Float32Array(columns * rows);
+      force = new Float32Array(angles.length);
+      fieldTime = NaN;
+    }
+
+    function updateGrid() {
+      if (fieldTime === time) return;
+      fieldTime = time;
+      for (let y = 0, i = 0; y < rows; y++) {
+        for (let x = 0; x < columns; x++, i++) {
+          const nx = x * cell / 185 + 13.4, ny = y * cell / 185 + 29.7;
+          angles[i] = directionNoise(nx, ny, time) * 9 - 0.6;
+          const intensity = 0.5 + 0.5 * forceNoise(nx, ny, time);
+          force[i] = 0.18 + 2.4 * intensity * intensity;
+        }
+      }
+    }
+
+    function spawn(grain) {
+      grain.x = Math.random() * width;
+      grain.y = Math.random() * height;
+      grain.vx = grain.vy = 0;
+      grain.life = 5 + Math.random() * 14;
+      grain.radius = 0.4 + Math.random() * 0.6;
+      return grain;
+    }
+
+    function updateMarbleCount() {
+      marbleTotal = Number(marbleCount.value);
+      const perColor = Math.floor(marbleTotal / grains.length);
+      const remainder = marbleTotal % grains.length;
+      for (const [color, group] of grains.entries()) {
+        const target = perColor + (color < remainder ? 1 : 0);
+        if (group.length > target) group.length = target;
+        while (group.length < target) group.push(spawn({}));
+      }
+      marbleCountValue.value = marbleTotal.toLocaleString();
+      if (marbleTotal === 0) trails.clearRect(0, 0, width, height);
+    }
+
+    function resize() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      const scale = Math.min(window.devicePixelRatio || 1, 2);
+      for (const context of [trails, surface]) {
+        context.canvas.width = Math.round(width * scale);
+        context.canvas.height = Math.round(height * scale);
+        context.scale(scale, scale);
+      }
+      trails.lineWidth = 0.8;
+      trails.lineCap = 'round';
+      trailAge = 0;
+      if (!countChanged) {
+        const perColor = Math.max(100, Math.round(width * height / 1050));
+        marbleCount.value = Math.min(perColor * grains.length, detailedMarbleLimit);
+      }
+      for (const group of grains) group.length = 0;
+      updateMarbleCount();
+      makeGrid();
+    }
+
+    function sample(values, index, x, y) {
+      return mix(mix(values[index], values[index + 1], x),
+                 mix(values[index + columns], values[index + columns + 1], x), y);
+    }
+
+    function advance(dt) {
+      if (dt <= 0) return;
+      time += dt * Number(speed.value) * 0.001;
+      updateGrid();
+
+      trailAge += dt;
+      if (trailAge >= 0.08) {
+        // Batch fades so faint pixels are less likely to get stuck at the same alpha.
+        trails.save();
+        trails.globalCompositeOperation = 'destination-out';
+        trails.globalAlpha = 1 - Math.exp(-1.25 * trailAge);
+        trails.fillRect(0, 0, width, height);
+        trails.restore();
+        trailAge = 0;
+      }
+
+      const response = 1 - Math.exp(-4.5 * dt);
+      const drawLines = marbleTotal <= detailedMarbleLimit;
+      trails.globalAlpha = 0.25;
+      for (const [color, group] of grains.entries()) {
+        if (drawLines) {
+          trails.strokeStyle = colors[color];
+          trails.beginPath();
+        }
+        for (const grain of group) {
+          const { x, y } = grain;
+          const gx = x / cell, gy = y / cell;
+          const ix = Math.floor(gx), iy = Math.floor(gy);
+          const index = iy * columns + ix;
+          const fx = gx - ix, fy = gy - iy;
+          const angle = sample(angles, index, fx, fy);
+          const velocity = 88 * sample(force, index, fx, fy);
+          grain.vx += (Math.cos(angle) * velocity - grain.vx) * response;
+          grain.vy += (Math.sin(angle) * velocity - grain.vy) * response;
+          grain.x += grain.vx * dt;
+          grain.y += grain.vy * dt;
+          grain.life -= dt;
+          if (grain.life <= 0 || grain.x < 0 || grain.x >= width || grain.y < 0 || grain.y >= height) {
+            spawn(grain);
+            continue;
+          }
+          if (drawLines) {
+            trails.moveTo(x, y);
+            trails.lineTo(grain.x, grain.y);
+          }
+        }
+        if (drawLines) trails.stroke();
+      }
+    }
+
+    function drawDenseMarbles() {
+      // Stamp one pixel per marble into a reusable buffer for dense simulations.
+      if (dotImage?.width !== width || dotImage.height !== height) {
+        dotLayer ??= document.createElement('canvas').getContext('2d');
+        dotLayer.canvas.width = width;
+        dotLayer.canvas.height = height;
+        dotImage = dotLayer.createImageData(width, height);
+        dotPixels = new Uint32Array(dotImage.data.buffer);
+      }
+      dotPixels.fill(0);
+      for (const [color, group] of grains.entries()) {
+        const pixel = pixelColors[color];
+        for (const { x, y } of group) dotPixels[Math.floor(y) * width + Math.floor(x)] = pixel;
+      }
+      dotLayer.putImageData(dotImage, 0, 0);
+
+      const opacity = 0.8 * Math.min(1, Math.sqrt(width * height / (60 * marbleTotal)));
+      trails.globalAlpha = 0.35 * opacity;
+      trails.drawImage(dotLayer.canvas, 0, 0);
+      surface.globalAlpha = opacity;
+      surface.drawImage(dotLayer.canvas, 0, 0);
+      surface.globalAlpha = 1;
+    }
+
+    function drawSurface() {
+      surface.clearRect(0, 0, width, height);
+      if (showGrid.checked) {
+        surface.beginPath();
+        surface.strokeStyle = '#9ac6c522';
+        for (let x = 0; x < width; x += cell) {
+          surface.moveTo(x, 0);
+          surface.lineTo(x, height);
+        }
+        for (let y = 0; y < height; y += cell) {
+          surface.moveTo(0, y);
+          surface.lineTo(width, y);
+        }
+        surface.stroke();
+
+        surface.beginPath();
+        surface.strokeStyle = '#b4e4daaa';
+        for (let y = 0, i = 0; y < rows; y++) {
+          for (let x = 0; x < columns; x++, i++) {
+            const length = cell * 0.42 * force[i];
+            const dx = Math.cos(angles[i]) * length, dy = Math.sin(angles[i]) * length;
+            const tx = x * cell + dx, ty = y * cell + dy;
+            surface.moveTo(x * cell, y * cell);
+            surface.lineTo(tx, ty);
+            surface.lineTo(tx - (dx - dy) / 4, ty - (dy + dx) / 4);
+            surface.moveTo(tx, ty);
+            surface.lineTo(tx - (dx + dy) / 4, ty - (dy - dx) / 4);
+          }
+        }
+        surface.stroke();
+      }
+      if (marbleTotal > detailedMarbleLimit) {
+        drawDenseMarbles();
+        return;
+      }
+      surface.globalAlpha = 0.8;
+      for (const [color, group] of grains.entries()) {
+        surface.fillStyle = colors[color];
+        surface.beginPath();
+        for (const { x, y, radius } of group) {
+          surface.moveTo(x + radius, y);
+          surface.arc(x, y, radius, 0, Math.PI * 2);
+        }
+        surface.fill();
+      }
+      surface.globalAlpha = 1;
+    }
+
+    speed.addEventListener('input', () => {
+      document.querySelector('#speed-value').value = `${speed.value}%`;
+    });
+    spacing.addEventListener('input', () => {
+      document.querySelector('#spacing-value').value = `${spacing.value} px`;
+      makeGrid();
+    });
+    marbleCount.addEventListener('input', () => {
+      countChanged = true;
+      updateMarbleCount();
+    });
+    window.addEventListener('resize', resize);
+    resize();
+    for (let i = 0; i < 28; i++) advance(1 / 30);
+
+    let previous = performance.now();
+    function frame(now) {
+      advance(Math.min((now - previous) / 1000, 0.05));
+      drawSurface();
+      previous = now;
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
